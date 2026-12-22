@@ -1,453 +1,346 @@
-// UTM Campaign Builder - Application Logic
-document.addEventListener("DOMContentLoaded", () => {
-    
-    // State Object
-    const state = {
-        targetUrl: "https://zuerich.allianzcinema.ch/de/journal/eckdaten-der-kinosaison-2026",
-        source: null,
-        medium: null,
-        campaign: null,
-        history: JSON.parse(localStorage.getItem("utm_history") || "[]")
-    };
+// UTM Campaign Builder: pure URL/storage utilities plus a safe DOM adapter.
+"use strict";
 
-    // DOM Elements References
-    const inputUrlPath = document.getElementById("url-path"); // The fully open URL input
-    
-    const dropzoneSource = document.getElementById("dropzone-source");
-    const dropzoneMedium = document.getElementById("dropzone-medium");
-    const dropzoneCampaign = document.getElementById("dropzone-campaign");
-    
-    const urlOutput = document.getElementById("url-output");
-    const parametersPreview = document.getElementById("parameters-preview");
-    
-    const btnClear = document.getElementById("btn-clear");
-    const btnCopy = document.getElementById("btn-copy");
-    const btnClearHistory = document.getElementById("btn-clear-history");
-    const historyList = document.getElementById("history-list");
-    const draggablePills = document.querySelectorAll(".pill[draggable='true']");
-    const dropzones = document.querySelectorAll(".dropzone");
+const UTM_TYPES = Object.freeze(["source", "medium", "campaign"]);
+const HISTORY_LIMIT = 15;
+const HISTORY_KEY = "utm_history";
+const MANAGED_KEYS = new Set(UTM_TYPES.map(type => "utm_" + type));
 
-    // Initialize Application
-    init();
-
-    function init() {
-        setupEventListeners();
-        renderWorkspace();
-        renderHistory();
-        generateUTM();
+function parseTarget(input) {
+    const raw = typeof input === "string" ? input.trim() : "";
+    if (!raw) return null;
+    // Complete web URLs only. A bare domain (optionally with a port) is convenient.
+    const hasProtocol = /^https?:\/\//i.test(raw);
+    const bareDomain = /^(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d{1,5})?(?:[/?#]|$)/i.test(raw);
+    if (!hasProtocol && !bareDomain) return null;
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+    try {
+        const url = new URL(hasProtocol ? raw : "https://" + raw);
+        if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) return null;
+        return url;
+    } catch {
+        return null;
     }
+}
 
-    // Event Listeners Setup
-    function setupEventListeners() {
-        // Fully Open URL Input Event
-        inputUrlPath.addEventListener("input", function(e) {
-            handleUrlInput(e.target.value.trim());
-        });
+function isAllowedTag(type, value, allowlist) {
+    return UTM_TYPES.includes(type) && typeof value === "string" && !!allowlist[type]?.has(value);
+}
 
-        // HTML5 Drag & Drop Listeners for Pills
-        draggablePills.forEach(pill => {
-            pill.addEventListener("dragstart", handleDragStart);
-            pill.addEventListener("dragend", handleDragEnd);
-            
-            // Premium Click Fallback: click to snap to dropzone immediately
-            pill.addEventListener("click", () => {
-                const type = pill.dataset.type;
-                const value = pill.dataset.value;
-                setSlot(type, value);
-            });
-        });
-
-        // HTML5 Drag & Drop Listeners for Dropzones
-        dropzones.forEach(zone => {
-            zone.addEventListener("dragover", handleDragOver);
-            zone.addEventListener("dragenter", handleDragEnter);
-            zone.addEventListener("dragleave", handleDragLeave);
-            zone.addEventListener("drop", handleDrop);
-        });
-
-        // Copy Button Click
-        btnCopy.addEventListener("click", copyToClipboard);
-
-        // Clear Workspace Button
-        btnClear.addEventListener("click", clearWorkspace);
-
-        // Clear History Button
-        btnClearHistory.addEventListener("click", clearHistory);
+function buildCampaign(input, selected, allowlist) {
+    const url = parseTarget(input);
+    if (!url) return { url: "", valid: false, reason: "Gib eine gültige HTTP- oder HTTPS-Zieladresse ein." };
+    // This tool owns only these three fields. Clear all old copies (including case variants),
+    // so labels cannot silently diverge from what is copied. Preserve content/term etc.
+    for (const key of [...url.searchParams.keys()]) {
+        if (MANAGED_KEYS.has(key.toLowerCase())) url.searchParams.delete(key);
     }
-
-    /* --- INPUT HANDLING LOGIC --- */
-
-    function handleUrlInput(value) {
-        state.targetUrl = value;
-        generateUTM();
-    }
-
-    /* --- HTML5 DRAG AND DROP HANDLERS --- */
-
-    function handleDragStart(e) {
-        this.classList.add("dragging");
-        e.dataTransfer.setData("text/plain", JSON.stringify({
-            id: this.id,
-            value: this.dataset.value,
-            type: this.dataset.type
-        }));
-        e.dataTransfer.effectAllowed = "move";
-    }
-
-    function handleDragEnd() {
-        this.classList.remove("dragging");
-    }
-
-    function handleDragOver(e) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-    }
-
-    function handleDragEnter(e) {
-        e.preventDefault();
-        const zoneType = this.dataset.type;
-        this.classList.add("dragover");
-        this.classList.add(`dragover-${zoneType}`);
-    }
-
-    function handleDragLeave() {
-        const zoneType = this.dataset.type;
-        this.classList.remove("dragover");
-        this.classList.remove(`dragover-${zoneType}`);
-    }
-
-    function handleDrop(e) {
-        e.preventDefault();
-        const zoneType = this.dataset.type;
-        this.classList.remove("dragover");
-        this.classList.remove(`dragover-${zoneType}`);
-        
-        try {
-            const data = JSON.parse(e.dataTransfer.getData("text/plain"));
-            
-            if (data.type === zoneType) {
-                setSlot(zoneType, data.value);
-            } else {
-                showToast(`Bitte ziehe diesen Wert in den passenden '${data.type.toUpperCase()}' Slot.`);
-            }
-        } catch (err) {
-            console.error("Fehler beim Verarbeiten des Drops:", err);
+    let count = 0;
+    for (const type of UTM_TYPES) {
+        const value = selected[type];
+        if (isAllowedTag(type, value, allowlist)) {
+            url.searchParams.set("utm_" + type, value);
+            count++;
         }
     }
+    return { url: url.toString(), valid: count > 0,
+        reason: count > 0 ? "" : "Wähle mindestens einen UTM-Parameter." };
+}
 
-    /* --- STATE MANAGEMENT & RENDERING --- */
+function classifyLocation(urlText) {
+    const host = parseTarget(urlText)?.hostname.toLowerCase().replace(/\.$/, "");
+    if (host === "zuerich.allianzcinema.ch") return "zuerich";
+    if (host === "basel.allianzcinema.ch") return "basel";
+    if (host === "allianzcinema.ch" || host === "www.allianzcinema.ch") return "national";
+    return "custom";
+}
 
-    function setSlot(type, value) {
-        state[type] = value;
-        renderWorkspace();
-        generateUTM();
-        updateActivePillStates();
+function sanitizeHistory(value) {
+    if (!Array.isArray(value)) return [];
+    return value.slice(0, HISTORY_LIMIT).flatMap(item => {
+        if (!item || typeof item !== "object" || typeof item.url !== "string") return [];
+        const url = parseTarget(item.url);
+        if (!url || !UTM_TYPES.some(type => !!url.searchParams.get("utm_" + type))) return [];
+        const id = typeof item.id === "number" || typeof item.id === "string" ? String(item.id) : "";
+        if (!id || id.length > 100) return [];
+        return [{
+            id,
+            url: url.toString(),
+            timestamp: typeof item.timestamp === "string" ? item.timestamp.slice(0, 100) : "",
+            source: url.searchParams.get("utm_source"),
+            medium: url.searchParams.get("utm_medium"),
+            campaign: url.searchParams.get("utm_campaign"),
+            location: classifyLocation(url.toString())
+        }];
+    });
+}
+
+function readHistory(storage) {
+    try {
+        return sanitizeHistory(JSON.parse(storage.getItem(HISTORY_KEY) || "[]"));
+    } catch {
+        return [];
     }
+}
 
-    function removeSlot(type) {
-        state[type] = null;
-        renderWorkspace();
-        generateUTM();
-        updateActivePillStates();
+function writeHistory(storage, history) {
+    try {
+        storage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, HISTORY_LIMIT)));
+        return true;
+    } catch {
+        return false;
     }
+}
 
-    function updateActivePillStates() {
-        draggablePills.forEach(pill => {
-            const type = pill.dataset.type;
-            const value = pill.dataset.value;
-            if (state[type] === value) {
-                pill.style.opacity = "0.4";
-                pill.style.pointerEvents = "none";
-            } else {
-                pill.style.opacity = "1";
-                pill.style.pointerEvents = "all";
-            }
-        });
-    }
+if (typeof module === "object" && module.exports) {
+    module.exports = { parseTarget, isAllowedTag, buildCampaign, classifyLocation, sanitizeHistory, readHistory, writeHistory };
+}
 
-    function renderWorkspace() {
-        renderZone(dropzoneSource, "source");
-        renderZone(dropzoneMedium, "medium");
-        renderZone(dropzoneCampaign, "campaign");
-    }
-
-    function renderZone(zoneElement, type) {
-        const value = state[type];
-        
-        if (value) {
-            zoneElement.innerHTML = `
-                <div class="pill ${type}-pill">
-                    <span>${value}</span>
-                    <span class="pill-remove" data-type="${type}">&times;</span>
-                </div>
-            `;
-            
-            zoneElement.querySelector(".pill-remove").addEventListener("click", function(e) {
-                e.stopPropagation();
-                removeSlot(this.dataset.type);
-            });
-        } else {
-            zoneElement.innerHTML = `
-                <span class="dropzone-placeholder">Drop ${capitalize(type)} here</span>
-            `;
-        }
-    }
-
-    function clearWorkspace() {
-        state.source = null;
-        state.medium = null;
-        state.campaign = null;
-        state.targetUrl = "https://zuerich.allianzcinema.ch/de/journal/eckdaten-der-kinosaison-2026";
-        inputUrlPath.value = "https://zuerich.allianzcinema.ch/de/journal/eckdaten-der-kinosaison-2026";
-        
-        renderWorkspace();
-        generateUTM();
-        updateActivePillStates();
-        showToast("Workspace zurückgesetzt!");
-    }
-
-    /* --- UTM GENERATION ENGINE --- */
-
-    function generateUTM() {
-        let base = state.targetUrl.trim();
-        
-        if (!base) {
-            urlOutput.textContent = "";
-            renderParametersPreview();
-            return;
-        }
-
-        // Auto-inject https if missing, unless relative
-        let cleanBase = base;
-        if (!/^https?:\/\//i.test(cleanBase) && !cleanBase.startsWith("#") && !cleanBase.startsWith("/")) {
-            cleanBase = "https://" + cleanBase;
-        }
-
-        let utmUrl = cleanBase;
-        
-        try {
-            const urlObj = new URL(cleanBase);
-            
-            if (state.source) urlObj.searchParams.set("utm_source", state.source);
-            if (state.medium) urlObj.searchParams.set("utm_medium", state.medium);
-            if (state.campaign) urlObj.searchParams.set("utm_campaign", state.campaign);
-            
-            utmUrl = urlObj.toString();
-        } catch (e) {
-            // Fallback manual query string joining
-            const params = [];
-            if (state.source) params.push(`utm_source=${encodeURIComponent(state.source)}`);
-            if (state.medium) params.push(`utm_medium=${encodeURIComponent(state.medium)}`);
-            if (state.campaign) params.push(`utm_campaign=${encodeURIComponent(state.campaign)}`);
-            
-            if (params.length > 0) {
-                const separator = cleanBase.includes("?") ? "&" : "?";
-                utmUrl = cleanBase + separator + params.join("&");
+if (typeof document !== "undefined") {
+    document.addEventListener("DOMContentLoaded", () => {
+        const inputUrlPath = document.getElementById("url-path");
+        const urlError = document.getElementById("url-error");
+        const urlOutput = document.getElementById("url-output");
+        const parametersPreview = document.getElementById("parameters-preview");
+        const btnCopy = document.getElementById("btn-copy");
+        const btnClear = document.getElementById("btn-clear");
+        const btnClearHistory = document.getElementById("btn-clear-history");
+        const historyList = document.getElementById("history-list");
+        const draggablePills = [...document.querySelectorAll(".pill[draggable='true']")];
+        const dropzones = [...document.querySelectorAll(".dropzone")];
+        const allowlist = Object.fromEntries(UTM_TYPES.map(type => [type, new Set()]));
+        for (const pill of draggablePills) {
+            if (UTM_TYPES.includes(pill.dataset.type) && pill.dataset.value) {
+                allowlist[pill.dataset.type].add(pill.dataset.value);
             }
         }
 
-        urlOutput.textContent = utmUrl;
-        renderParametersPreview();
-    }
+        // Accessing localStorage itself may throw in privacy/embedded contexts.
+        let storage;
+        try { storage = window.localStorage; } catch { storage = null; }
+        const defaultUrl = inputUrlPath.defaultValue;
+        const state = { targetUrl: inputUrlPath.value, source: null, medium: null, campaign: null,
+            history: readHistory(storage), result: { url: "", valid: false } };
 
-    function renderParametersPreview() {
-        parametersPreview.innerHTML = "";
-        
-        if (state.source) {
-            parametersPreview.appendChild(createBadge("source", state.source));
-        }
-        if (state.medium) {
-            parametersPreview.appendChild(createBadge("medium", state.medium));
-        }
-        if (state.campaign) {
-            parametersPreview.appendChild(createBadge("campaign", state.campaign));
-        }
-    }
-
-    function createBadge(type, value) {
-        const badge = document.createElement("div");
-        badge.className = `param-badge ${type}-badge`;
-        badge.innerHTML = `<span class="label">utm_${type}:</span> <span class="value">${value}</span>`;
-        return badge;
-    }
-
-    /* --- COPY TO CLIPBOARD & HISTORY --- */
-
-    function copyToClipboard() {
-        const url = urlOutput.textContent.trim();
-        
-        if (url === state.targetUrl && !state.source && !state.medium && !state.campaign) {
-            showToast("Bitte konfiguriere zuerst mindestens einen UTM Parameter!");
-            return;
+        function el(tag, className, content) {
+            const element = document.createElement(tag);
+            if (className) element.className = className;
+            if (content !== undefined) element.textContent = content;
+            return element;
         }
 
-        navigator.clipboard.writeText(url)
-            .then(() => {
-                btnCopy.innerHTML = `<span class="btn-icon">✔️</span> Kopiert!`;
-                btnCopy.classList.add("copied");
-                btnCopy.style.transform = "scale(1.03)";
-                
-                addToHistory(url);
-
-                setTimeout(() => {
-                    btnCopy.innerHTML = `<span class="btn-icon">📋</span> Link kopieren`;
-                    btnCopy.classList.remove("copied");
-                    btnCopy.style.transform = "none";
-                }, 1500);
-            })
-            .catch(err => {
-                console.error("Fehler beim Kopieren:", err);
-                showToast("Kopieren fehlgeschlagen. Bitte manuell auswählen.");
-            });
-    }
-
-    function addToHistory(url) {
-        if (state.history.length > 0 && state.history[0].url === url) {
-            return;
+        function button(className, label, action, title = "") {
+            const element = el("button", className, label);
+            element.type = "button";
+            if (title) {
+                element.title = title;
+                element.setAttribute("aria-label", title);
+            }
+            element.addEventListener("click", action);
+            return element;
         }
 
-        // Intelligently detect location from the URL domain for descriptive logging in history
-        let locationLabel = "custom";
-        const lowerUrl = url.toLowerCase();
-        if (lowerUrl.includes("zuerich.allianzcinema.ch")) {
-            locationLabel = "zuerich";
-        } else if (lowerUrl.includes("basel.allianzcinema.ch")) {
-            locationLabel = "basel";
-        } else if (lowerUrl.includes("allianzcinema.ch")) {
-            locationLabel = "national";
+        function showToast(message) {
+            const toast = el("div", "toast-message", message);
+            toast.setAttribute("role", "status");
+            document.body.appendChild(toast);
+            setTimeout(() => toast.remove(), 2800);
         }
 
-        const historyItem = {
-            id: Date.now(),
-            url: url,
-            timestamp: new Date().toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" }),
-            source: state.source,
-            medium: state.medium,
-            campaign: state.campaign,
-            location: locationLabel
-        };
-
-        state.history.unshift(historyItem);
-        
-        if (state.history.length > 15) {
-            state.history.pop();
+        function persistHistory() {
+            if (!writeHistory(storage, state.history)) {
+                showToast("Verlauf kann nicht dauerhaft gespeichert werden.");
+            }
         }
 
-        localStorage.setItem("utm_history", JSON.stringify(state.history));
-        renderHistory();
-    }
-
-    function renderHistory() {
-        historyList.innerHTML = "";
-
-        if (state.history.length === 0) {
-            historyList.innerHTML = `
-                <p class="no-history">Noch keine UTM Links generiert. Nutze den Workspace oben, um deinen ersten Link zu erstellen.</p>
-            `;
-            return;
+        function setSlot(type, value) {
+            if (!isAllowedTag(type, value, allowlist)) return;
+            state[type] = value;
+            refresh();
         }
 
-        state.history.forEach(item => {
-            const historyItem = document.createElement("div");
-            historyItem.className = "history-item";
-            
-            // Location label
-            let locIcon = "🇨🇭 National";
-            if (item.location === "zuerich") locIcon = "⛵ Zürich";
-            else if (item.location === "basel") locIcon = "⛪ Basel";
-            else if (item.location === "custom") locIcon = "🔗 Custom";
+        function removeSlot(type) {
+            if (!UTM_TYPES.includes(type)) return;
+            state[type] = null;
+            refresh();
+        }
 
-            historyItem.innerHTML = `
-                <div class="history-info">
-                    <div class="history-url" title="${item.url}">${item.url}</div>
-                    <div class="history-meta">
-                        <span>🕒 ${item.timestamp}</span>
-                        <span>📍 ${locIcon}</span>
-                        ${item.source ? `<span>Source: <b>${item.source}</b></span>` : ""}
-                        ${item.medium ? `<span>Medium: <b>${item.medium}</b></span>` : ""}
-                        ${item.campaign ? `<span>Campaign: <b>${item.campaign}</b></span>` : ""}
-                    </div>
-                </div>
-                <div class="history-actions">
-                    <button class="btn-icon-only btn-copy-history" data-url="${item.url}" title="Kopieren">📋</button>
-                    <button class="btn-icon-only btn-delete-item" data-id="${item.id}" title="Löschen">🗑️</button>
-                </div>
-            `;
+        function renderWorkspace() {
+            for (const zone of dropzones) {
+                const type = zone.dataset.type;
+                if (!UTM_TYPES.includes(type)) continue;
+                zone.replaceChildren();
+                const value = state[type];
+                if (value) {
+                    const pill = el("div", "pill " + type + "-pill");
+                    pill.append(el("span", "", value), button("pill-remove", "×", () => {
+                        removeSlot(type);
+                        const original = draggablePills.find(item => item.dataset.type === type && item.dataset.value === value);
+                        original?.focus();
+                    }, "Parameter " + type + " entfernen"));
+                    zone.append(pill);
+                } else {
+                    zone.append(el("span", "dropzone-placeholder", "Drop " + type + " here"));
+                }
+            }
+            for (const pill of draggablePills) {
+                const selected = state[pill.dataset.type] === pill.dataset.value;
+                pill.setAttribute("aria-pressed", String(selected));
+                pill.classList.toggle("is-selected", selected);
+            }
+        }
 
-            historyItem.querySelector(".btn-copy-history").addEventListener("click", function() {
-                const targetUrl = this.dataset.url;
-                navigator.clipboard.writeText(targetUrl).then(() => {
-                    this.textContent = "✔️";
-                    setTimeout(() => { this.textContent = "📋"; }, 1000);
-                    showToast("Link aus Verlauf kopiert!");
+        function renderResult() {
+            const result = buildCampaign(state.targetUrl, state, allowlist);
+            state.result = result;
+            urlOutput.textContent = result.url;
+            urlError.textContent = result.reason;
+            urlError.hidden = !result.reason;
+            inputUrlPath.setAttribute("aria-invalid", String(!parseTarget(state.targetUrl)));
+            parametersPreview.replaceChildren();
+            for (const type of UTM_TYPES) {
+                if (!isAllowedTag(type, state[type], allowlist)) continue;
+                const badge = el("div", "param-badge " + type + "-badge");
+                badge.append(el("span", "label", "utm_" + type + ":"),
+                    el("span", "value", state[type]));
+                parametersPreview.append(badge);
+            }
+            btnCopy.disabled = !result.valid;
+        }
+
+        function refresh() {
+            renderWorkspace();
+            renderResult();
+        }
+
+        function configureDragAndDrop() {
+            for (const pill of draggablePills) {
+                pill.addEventListener("click", () => {
+                    if (state[pill.dataset.type] === pill.dataset.value) removeSlot(pill.dataset.type);
+                    else setSlot(pill.dataset.type, pill.dataset.value);
                 });
-            });
-
-            historyItem.querySelector(".btn-delete-item").addEventListener("click", function() {
-                deleteHistoryItem(parseInt(this.dataset.id));
-            });
-
-            historyList.appendChild(historyItem);
-        });
-    }
-
-    function deleteHistoryItem(id) {
-        state.history = state.history.filter(item => item.id !== id);
-        localStorage.setItem("utm_history", JSON.stringify(state.history));
-        renderHistory();
-    }
-
-    function clearHistory() {
-        if (confirm("Möchtest du den gesamten Verlauf wirklich löschen?")) {
-            state.history = [];
-            localStorage.setItem("utm_history", "[]");
-            renderHistory();
-            showToast("Verlauf gelöscht!");
+                pill.addEventListener("dragstart", e => {
+                    if (!e.dataTransfer) return;
+                    pill.classList.add("dragging");
+                    e.dataTransfer.setData("text/plain", JSON.stringify({ type: pill.dataset.type, value: pill.dataset.value }));
+                    e.dataTransfer.effectAllowed = "move";
+                });
+                pill.addEventListener("dragend", () => pill.classList.remove("dragging"));
+            }
+            for (const zone of dropzones) {
+                const type = zone.dataset.type;
+                if (!UTM_TYPES.includes(type)) continue;
+                const setDrag = active => {
+                    zone.classList.toggle("dragover", active);
+                    zone.classList.toggle("dragover-" + type, active);
+                };
+                zone.addEventListener("dragover", e => {
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                });
+                zone.addEventListener("dragenter", e => { e.preventDefault(); setDrag(true); });
+                zone.addEventListener("dragleave", () => setDrag(false));
+                zone.addEventListener("drop", e => {
+                    e.preventDefault();
+                    setDrag(false);
+                    try {
+                        const data = JSON.parse(e.dataTransfer.getData("text/plain"));
+                        if (data?.type !== type || !isAllowedTag(type, data.value, allowlist)) {
+                            showToast("Bitte wähle einen passenden Tracking-Tag.");
+                            return;
+                        }
+                        setSlot(type, data.value);
+                    } catch { showToast("Dieser Inhalt ist kein gültiger Tracking-Tag."); }
+                });
+            }
         }
-    }
 
-    /* --- HELPERS & TOAST FEEDBACK --- */
+        function renderHistory() {
+            historyList.replaceChildren();
+            if (!state.history.length) {
+                historyList.append(el("p", "no-history", "Noch keine UTM Links generiert. Nutze den Workspace oben, um deinen ersten Link zu erstellen."));
+                return;
+            }
+            const labels = { zuerich: "⛵ Zürich", basel: "⛪ Basel", national: "🇨🇭 National", custom: "🔗 Custom" };
+            for (const item of state.history) {
+                const row = el("div", "history-item");
+                const info = el("div", "history-info");
+                const url = el("div", "history-url", item.url);
+                url.title = item.url;
+                const meta = el("div", "history-meta");
+                meta.append(el("span", "", "🕒 " + item.timestamp), el("span", "", "📍 " + labels[classifyLocation(item.url)]));
+                for (const type of UTM_TYPES) {
+                    if (!item[type]) continue;
+                    const field = el("span", "", type.charAt(0).toUpperCase() + type.slice(1) + ": ");
+                    field.append(el("b", "", item[type]));
+                    meta.append(field);
+                }
+                info.append(url, meta);
+                const actions = el("div", "history-actions");
+                actions.append(
+                    button("btn-icon-only btn-copy-history", "📋", async () => {
+                        if (await copyText(item.url)) showToast("Link aus Verlauf kopiert!");
+                    }, "Link aus dem Verlauf kopieren"),
+                    button("btn-icon-only btn-delete-item", "🗑️", () => {
+                        state.history = state.history.filter(entry => entry.id !== item.id);
+                        persistHistory();
+                        renderHistory();
+                        btnClearHistory.focus();
+                    }, "Link aus dem Verlauf löschen"));
+                row.append(info, actions);
+                historyList.append(row);
+            }
+        }
 
-    // Render uppercase labels cleanly
-    function capitalize(str) {
-        return str.charAt(0).toUpperCase() + str.slice(1);
-    }
+        async function copyText(url) {
+            try {
+                await navigator.clipboard.writeText(url);
+                return true;
+            } catch {
+                showToast("Kopieren fehlgeschlagen. Bitte manuell auswählen.");
+                return false;
+            }
+        }
 
-    function showToast(message) {
-        const toast = document.createElement("div");
-        toast.className = "toast-message";
-        toast.textContent = message;
-        
-        Object.assign(toast.style, {
-            position: "fixed",
-            bottom: "20px",
-            right: "20px",
-            background: "rgba(13, 16, 26, 0.95)",
-            color: "white",
-            padding: "0.75rem 1.25rem",
-            borderRadius: "8px",
-            boxShadow: "0 10px 30px rgba(0, 0, 0, 0.5)",
-            fontSize: "0.85rem",
-            fontWeight: "600",
-            backdropFilter: "blur(15px)",
-            border: "1px solid rgba(0, 102, 204, 0.3)",
-            zIndex: "9999",
-            opacity: "0",
-            transform: "translateY(10px)",
-            transition: "all 0.3s cubic-bezier(0.16, 1, 0.3, 1)"
+        async function copyCampaign() {
+            const result = buildCampaign(state.targetUrl, state, allowlist);
+            if (!result.valid) { showToast(result.reason); return; }
+            const url = result.url;
+            if (!await copyText(url)) return;
+            showToast("Link kopiert!");
+            if (state.history[0]?.url === url) return;
+            const item = {
+                id: window.crypto?.randomUUID?.() || String(Date.now()) + "-" + Math.random(),
+                url,
+                timestamp: new Date().toLocaleString("de-CH", { dateStyle: "short", timeStyle: "short" })
+            };
+            state.history = sanitizeHistory([item, ...state.history]);
+            persistHistory();
+            renderHistory();
+        }
+
+        inputUrlPath.addEventListener("input", e => {
+            state.targetUrl = e.target.value.trim();
+            renderResult();
         });
-
-        document.body.appendChild(toast);
-        
-        setTimeout(() => {
-            toast.style.opacity = "1";
-            toast.style.transform = "translateY(0)";
-        }, 50);
-
-        setTimeout(() => {
-            toast.style.opacity = "0";
-            toast.style.transform = "translateY(10px)";
-            setTimeout(() => toast.remove(), 300);
-        }, 2800);
-    }
-});
+        btnCopy.addEventListener("click", copyCampaign);
+        btnClear.addEventListener("click", () => {
+            for (const type of UTM_TYPES) state[type] = null;
+            inputUrlPath.value = defaultUrl;
+            state.targetUrl = defaultUrl;
+            refresh();
+            showToast("Workspace zurückgesetzt!");
+        });
+        btnClearHistory.addEventListener("click", () => {
+            if (window.confirm("Möchtest du den gesamten Verlauf wirklich löschen?")) {
+                state.history = [];
+                persistHistory();
+                renderHistory();
+                showToast("Verlauf gelöscht!");
+            }
+        });
+        configureDragAndDrop();
+        refresh();
+        renderHistory();
+    });
+}

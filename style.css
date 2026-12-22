@@ -762,3 +762,62 @@ body {
     border-color: rgba(255, 51, 68, 0.2);
     color: var(--accent-red);
 }
+
+/* Keyboard focus, selected tags and validation state. */
+button.pill {
+    font-family: inherit;
+    text-align: left;
+}
+button.pill:focus-visible,
+.pill-remove:focus-visible,
+.btn:focus-visible,
+.btn-icon-only:focus-visible {
+    outline: 3px solid #fff;
+    outline-offset: 3px;
+}
+.pill.is-selected {
+    opacity: 0.6;
+    outline: 2px solid rgba(255,255,255,0.75);
+    outline-offset: 2px;
+}
+button.pill-remove {
+    border: 0;
+    background: transparent;
+    color: #fff;
+    font-family: inherit;
+    padding: 0.25rem 0.4rem;
+}
+.input-error {
+    color: #fca5a5;
+    font-size: 0.8rem;
+    margin-top: 0.25rem;
+}
+.input-error[hidden] { display: none; }
+.btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+}
+.toast-message {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    max-width: calc(100% - 40px);
+    background: rgba(13,16,26,.95);
+    color: white;
+    padding: .75rem 1.25rem;
+    border-radius: 8px;
+    font-size: .85rem;
+    font-weight: 600;
+    border: 1px solid rgba(0,102,204,.3);
+    z-index: 9999;
+    box-shadow: 0 10px 30px rgba(0,0,0,.5);
+}
+@media (max-width: 600px) {
+    .app-header { flex-wrap: wrap; padding: 1rem; }
+    body { padding: 1rem; }
+    .card { padding: 1rem; }
+    .history-item { padding: .75rem; }
+    .history-meta { flex-wrap: wrap; gap: .3rem .7rem; }
+}
